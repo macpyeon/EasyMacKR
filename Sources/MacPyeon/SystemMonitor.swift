@@ -57,71 +57,130 @@ final class SystemMonitor: ObservableObject {
     /// 매 측정 뒤에 불린다(메뉴 막대 표시, 경고 검사용).
     let sampled = PassthroughSubject<Void, Never>()
 
-    private var users = Set<String>()
+    /// 무엇을 잴지. 보는 곳이 필요한 것만 잰다(온도·GPU·디스크 여유 공간은 읽는 비용이 크다).
+    struct Needs: OptionSet {
+        let rawValue: Int
+        static let cpu = Needs(rawValue: 1 << 0)
+        static let memory = Needs(rawValue: 1 << 1)
+        static let gpu = Needs(rawValue: 1 << 2)
+        static let network = Needs(rawValue: 1 << 3)
+        static let battery = Needs(rawValue: 1 << 4)
+        static let disk = Needs(rawValue: 1 << 5)
+        static let temperature = Needs(rawValue: 1 << 6)
+        static let processes = Needs(rawValue: 1 << 7)
+        static let details = Needs(rawValue: 1 << 8)   // 내부 IP
+        static let all: Needs = [.cpu, .memory, .gpu, .network, .battery, .disk, .temperature, .details]
+    }
+
+    /// 지금 한 번만 잰다(메뉴처럼 그리기 직전에 값이 필요할 때).
+    func sampleOnce(_ wanted: Needs = .all) {
+        use("once", true, needs: wanted)
+        use("once", false)
+    }
+
+    private var users: [String: (needs: Needs, interval: TimeInterval)] = [:]
+    private var needs: Needs = []
+    private var interval: TimeInterval = 0
+    /// 새로 필요해진 항목. 다음 측정에서 주기와 상관없이 바로 읽는다.
+    private var fresh: Needs = []
     private var timer: Timer?
-    /// GPU 사용률은 순간값이라 많이 튄다. 0.25초마다 재서 측정 주기(2초) 평균을 쓴다.
+    /// GPU 사용률은 순간값이라 많이 튄다. GPU를 보여 줄 때만 0.5초마다 재서 측정 주기 평균을 쓴다.
     private var gpuTimer: Timer?
     private var gpuSum = 0.0
     private var gpuCount = 0
     private var lastCPUTicks: (busy: UInt64, total: UInt64)?
     private var lastNet: (inBytes: UInt64, outBytes: UInt64, time: TimeInterval)?
     private var tick = 0
-    private var wantsProcesses = false
+    private var lastSampleTime: TimeInterval = -.infinity
+    private var temperatureReading = false
+    /// 온도 센서는 센서마다 시스템에 물어봐서 느리다. 메인 스레드(키 입력 처리)를 막지 않게 한 줄로 따로 읽는다.
+    private let sensorQueue = DispatchQueue(label: "macpyeon.sensors", qos: .utility)
+    private var lastDiskRead: TimeInterval = -.infinity
+    private var diskReading = false
 
     // MARK: 켜고 끄기
 
-    /// 이름을 붙여 사용 등록한다. 아무도 안 쓰면 측정을 멈춘다.
-    func use(_ name: String, _ on: Bool) {
-        if on { users.insert(name) } else { users.remove(name) }
-        wantsProcesses = users.contains("dashboard")
+    /// 이름을 붙여 사용 등록한다. 필요한 항목과 주기를 함께 알린다. 아무도 안 쓰면 측정을 멈춘다.
+    func use(_ name: String, _ on: Bool, needs wanted: Needs = .all, every seconds: TimeInterval = 2) {
+        if on { users[name] = (wanted, seconds) } else { users[name] = nil }
+        let newNeeds = users.values.reduce(Needs()) { $0.union($1.needs) }
+        let newInterval = users.values.map(\.interval).min() ?? 0
+        fresh.formUnion(newNeeds.subtracting(needs))
+        needs = newNeeds
+
         if users.isEmpty {
             timer?.invalidate()
             timer = nil
-            gpuTimer?.invalidate()
-            gpuTimer = nil
-        } else if timer == nil {
-            sampleGPU()
-            sample()
-            let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }
+            interval = 0
+        } else if timer == nil || newInterval != interval {
+            let startingFromIdle = timer == nil
+            timer?.invalidate()
+            interval = newInterval
+            let t = Timer(timeInterval: newInterval, repeats: true) { [weak self] _ in self?.sample() }
+            t.tolerance = newInterval * 0.1
             RunLoop.main.add(t, forMode: .common)
             timer = t
-            let g = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.sampleGPU() }
-            g.tolerance = 0.05
+            if startingFromIdle || !fresh.isEmpty { sample() }
+        } else if !fresh.isEmpty {
+            sample()
+        }
+
+        let gpuLive = needs.contains(.gpu)
+        if gpuLive && gpuTimer == nil {
+            let g = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.sampleGPU() }
+            g.tolerance = 0.1
             RunLoop.main.add(g, forMode: .common)
             gpuTimer = g
+        } else if !gpuLive, let g = gpuTimer {
+            g.invalidate()
+            gpuTimer = nil
+            gpuSum = 0
+            gpuCount = 0
         }
     }
 
     // MARK: 측정
 
+    /// 값이 바뀔 때만 넣는다(그대로인데 넣으면 보고 있는 화면이 쓸데없이 다시 그려진다).
+    private func set<T: Equatable>(_ key: ReferenceWritableKeyPath<SystemMonitor, T>, _ value: T) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
+    }
+
     private func sample() {
         tick += 1
-        if let c = readCPU() { cpu = c; push(&cpuHistory, c) }
-        // 지난 측정 이후 0.25초마다 모은 GPU 값의 평균
-        if gpuCount > 0 {
-            gpu = gpuSum / Double(gpuCount)
-        } else {
-            gpu = readGPU()
+        let due = { (need: Needs, every: Int) -> Bool in
+            self.needs.contains(need) && (self.fresh.contains(need) || self.tick % every == 0)
         }
-        gpuSum = 0
-        gpuCount = 0
-        memoryUsed = readMemoryUsed()
-        push(&memoryHistory, Double(memoryUsed) / Double(max(memoryTotal, 1)))
-        memoryPressure = readMemoryPressure()
-        readNetwork()
-        thermal = ProcessInfo.processInfo.thermalState
+        // 주기 사이에 끼어든 측정(새 항목이 생겨 바로 잼)이 직전 측정과 너무 가까우면,
+        // 아주 짧은 구간으로 계산한 CPU·네트워크 값은 크게 튀므로 건너뛴다.
+        let now = ProcessInfo.processInfo.systemUptime
+        let longEnough = now - lastSampleTime >= 1
+        if longEnough { lastSampleTime = now }
+        if needs.contains(.cpu), longEnough || fresh.contains(.cpu), let c = readCPU() { set(\.cpu, c); push(&cpuHistory, c) }
+        if needs.contains(.gpu) {
+            // 지난 측정 이후 0.5초마다 모은 GPU 값의 평균
+            if gpuCount > 0 { set(\.gpu, gpuSum / Double(gpuCount)) } else { set(\.gpu, readGPU()) }
+            gpuSum = 0
+            gpuCount = 0
+        }
+        if needs.contains(.memory) {
+            let used = readMemoryUsed()
+            set(\.memoryUsed, used)
+            push(&memoryHistory, Double(used) / Double(max(memoryTotal, 1)))
+            set(\.memoryPressure, readMemoryPressure())
+        }
+        if needs.contains(.network), longEnough || fresh.contains(.network) { readNetwork() }
+        set(\.thermal, ProcessInfo.processInfo.thermalState)
         var loads = [Double](repeating: 0, count: 3)
-        if getloadavg(&loads, 3) == 3 { loadAverage = loads }
-        if tick % 5 == 1 {
-            battery = readBattery()
-            readDisk()
-            localIP = readLocalIP()
-        }
-        if wantsProcesses && tick % 3 == 1 { readTopProcesses() }
-        if tick % 2 == 1 || temperatures.chipAverage == nil {
-            temperatures = TemperatureSensors.read()
-            if let t = temperatures.chipAverage { push(&temperatureHistory, min(t / 110, 1)) }
-        }
+        if getloadavg(&loads, 3) == 3 { set(\.loadAverage, loads) }
+        if due(.battery, 5) { set(\.battery, readBattery()) }
+        if needs.contains(.disk) { readDiskIfDue() }
+        if due(.details, 5) { set(\.localIP, readLocalIP()) }
+        if due(.processes, 3) { readTopProcesses() }
+        // 한동안 안 쟀던 온도 기록은 지금 값과 이어지지 않으니 새로 쌓는다.
+        if fresh.contains(.temperature) { temperatureHistory = [] }
+        if due(.temperature, 2) || (needs.contains(.temperature) && temperatures.chipAverage == nil) { readTemperatures() }
+        fresh = []
         sampled.send()
     }
 
@@ -232,11 +291,47 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    private func readDisk() {
+    private func readTemperatures() {
+        guard !temperatureReading else { return }
+        temperatureReading = true
+        sensorQueue.async {
+            let t = TemperatureSensors.read()
+            DispatchQueue.main.async {
+                self.temperatureReading = false
+                guard self.needs.contains(.temperature) else { return }
+                self.set(\.temperatures, t)
+                if let c = t.chipAverage { self.push(&self.temperatureHistory, min(c / 110, 1)) }
+            }
+        }
+    }
+
+    /// 디스크 여유 공간('중요한 용도로 쓸 수 있는 공간')은 시스템이 지울 수 있는 캐시까지 계산해서 수십 ms 걸린다.
+    /// 처음 한 번만 바로 읽고, 그다음은 30초마다 백그라운드에서 읽는다.
+    private func readDiskIfDue() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !diskReading, fresh.contains(.disk) || now - lastDiskRead >= 30 else { return }
+        lastDiskRead = now
+        if diskTotal == 0 {
+            let (total, free) = Self.readDisk()
+            set(\.diskTotal, total)
+            set(\.diskFree, free)
+            return
+        }
+        diskReading = true
+        DispatchQueue.global(qos: .utility).async {
+            let (total, free) = Self.readDisk()
+            DispatchQueue.main.async {
+                self.diskReading = false
+                self.set(\.diskTotal, total)
+                self.set(\.diskFree, free)
+            }
+        }
+    }
+
+    private static func readDisk() -> (total: UInt64, free: UInt64) {
         let url = URL(fileURLWithPath: "/")
         let values = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
-        diskTotal = UInt64(values?.volumeTotalCapacity ?? 0)
-        diskFree = UInt64(values?.volumeAvailableCapacityForImportantUsage ?? 0)
+        return (UInt64(values?.volumeTotalCapacity ?? 0), UInt64(values?.volumeAvailableCapacityForImportantUsage ?? 0))
     }
 
     private func readNetwork() {
@@ -267,10 +362,16 @@ final class SystemMonitor: ObservableObject {
             return wrapped < (1 << 31) ? wrapped : 0
         }
         let di = delta(inBytes, last.inBytes), dout = delta(outBytes, last.outBytes)
-        netSessionIn += di
-        netSessionOut += dout
-        netIn = Double(di) / (now - last.time)
-        netOut = Double(dout) / (now - last.time)
+        if di > 0 { netSessionIn += di }
+        if dout > 0 { netSessionOut += dout }
+        // 한참 안 쟀으면(측정이 멈췄다 다시 시작) 그 사이 평균은 지금 속도가 아니라서 0으로 두고 다음 측정을 기다린다.
+        guard now - last.time <= 60 else {
+            set(\.netIn, 0)
+            set(\.netOut, 0)
+            return
+        }
+        set(\.netIn, Double(di) / (now - last.time))
+        set(\.netOut, Double(dout) / (now - last.time))
         push(&netInHistory, netIn)
         push(&netOutHistory, netOut)
     }
@@ -313,7 +414,7 @@ final class SystemMonitor: ObservableObject {
                 guard parts.count == 3, let pid = Int32(parts[0]), let cpu = Double(parts[1]) else { return nil }
                 return ProcessUsage(id: pid, name: String(parts[2]), cpu: cpu)
             }
-            DispatchQueue.main.async { self.topProcesses = result }
+            DispatchQueue.main.async { if self.topProcesses != result { self.topProcesses = result } }
         }
     }
 }

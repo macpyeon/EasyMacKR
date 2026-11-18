@@ -68,8 +68,8 @@ struct DashboardPage: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { SystemMonitor.shared.use("dashboard", true) }
-        .onDisappear { SystemMonitor.shared.use("dashboard", false) }
+        .onAppear { SystemMonitor.shared.use("settingsDashboard", true, needs: SystemMonitor.Needs.all.union(.processes)) }
+        .onDisappear { SystemMonitor.shared.use("settingsDashboard", false) }
     }
 
     private func normalized(_ values: [Double]) -> [Double] {

@@ -43,7 +43,17 @@ if CommandLine.arguments.contains("--demo-taskmanager") {
         print("window=\(NSApp.windows.first { $0.title == "작업 관리자" }?.windowNumber ?? -1)")
         fflush(stdout)
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 9) { exit(0) }
+    // MACPYEON_DEMO_CLOSE=1: 6초에 창을 닫는다(닫은 뒤 메모리·CPU가 돌아오는지 확인용). 메뉴 막대처럼 측정은 계속 돈다.
+    if ProcessInfo.processInfo.environment["MACPYEON_DEMO_CLOSE"] == "1" {
+        SystemMonitor.shared.use("app", true, needs: [.cpu, .memory, .network], every: 2)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            NSApp.windows.first { $0.title == "작업 관리자" }?.performClose(nil)
+            print("closed"); fflush(stdout)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(0) }
+    } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9) { exit(0) }
+    }
     app.run()
 }
 

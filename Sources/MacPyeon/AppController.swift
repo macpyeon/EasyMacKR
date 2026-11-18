@@ -17,7 +17,39 @@ final class AppController {
     private let alerts = SystemAlerts()
     var onOpenDashboard: (() -> Void)?
 
+    /// 겹침을 살피는 앱(AltTab 등) 중 지금 실행 중인 것. 매번 전체 목록을 물으면 앱마다 시스템에 따로 물어 무거워서,
+    /// 실행 목록이 바뀔 때(KVO)만 다시 본다. AltTab처럼 Dock에 안 뜨는 앱도 이 목록에는 잡힌다.
+    private var runningBundleIDs = Set<String>()
+    private var runningAppsObservation: NSKeyValueObservation?
+
+    private func watchRunningApps() {
+        runningBundleIDs = Self.runningWatchedApps()
+        runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications, options: [.new, .old]) { [weak self] _, change in
+            let touched = (change.newValue ?? []) + (change.oldValue ?? [])
+            // 감시 대상과 상관없는 앱이 켜지고 꺼질 때는 아무것도 하지 않는다.
+            // (꺼진 앱은 번들 ID를 못 읽을 수 있어서, 읽히지 않으면 일단 다시 본다.)
+            guard touched.contains(where: { $0.bundleIdentifier.map(Conflicts.watchedBundleIDs.contains) ?? true }) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let now = Self.runningWatchedApps()
+                guard now != self.runningBundleIDs else { return }
+                self.runningBundleIDs = now
+                self.appsChanged()
+            }
+        }
+    }
+
+    private static func runningWatchedApps() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(Conflicts.watchedBundleIDs)
+    }
+
+    private func appsChanged() {
+        checkConflicts()
+        if store.isOn(.windowSwitcher) { syncCommandTab() }
+    }
+
     func start() {
+        watchRunningApps()
         store.onChange = { [weak self] old, new in self?.featuresChanged(from: old, to: new, initial: false) }
         store.onOptionsChange = { [weak self] in self?.syncRouter() }
         store.onLaunchAtLoginChange = { [weak self] on in self?.setLaunchAtLogin(on) }
@@ -33,8 +65,8 @@ final class AppController {
         }
         services.zipEncoding = { [store] in store.zipEncoding }
 
-        // 메뉴를 열었을 때 바로 정확한 수치를 보여 주도록 가볍게 계속 측정한다(2초 간격).
-        SystemMonitor.shared.use("app", true)
+        // 메뉴를 열었을 때 바로 최근 수치를 보여 주도록 가벼운 값(CPU·메모리·네트워크)만 5초마다 잰다.
+        SystemMonitor.shared.use("app", true, needs: [.cpu, .memory, .network], every: 5)
         InputSourceSwitcher.remember()
         DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
@@ -145,7 +177,7 @@ final class AppController {
     /// 권한이 없거나, 탭이 멈췄거나, 비밀번호 칸 등 '보안 입력' 중(탭에 키가 오지 않음)이면 기본 ⌘Tab을 켜 둔다.
     private func syncCommandTab() {
         let on = store.isOn(.windowSwitcher)
-        let yields = on && !NSRunningApplication.runningApplications(withBundleIdentifier: Conflicts.altTabBundleID).isEmpty
+        let yields = on && runningBundleIDs.contains(Conflicts.altTabBundleID)
         if yields != switcherYields {
             switcherYields = yields
             router.rules.enabled = yields ? store.enabled.subtracting([.windowSwitcher]) : store.enabled
@@ -156,6 +188,7 @@ final class AppController {
         NativeCommandTab.set(takenOver: want, restoreNative: !(yields && Self.altTabUsesCommand()))
         if on && commandTabTimer == nil {
             let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.syncCommandTab() }
+            t.tolerance = 0.1
             RunLoop.main.add(t, forMode: .common)
             commandTabTimer = t
         } else if !on, let t = commandTabTimer {
@@ -220,8 +253,8 @@ final class AppController {
     private var watchdog: Timer?
     private var watchdogTicks = 0
 
-    /// 3초마다: 시스템이 꺼 버린 키보드·마우스 탭을 다시 켜고, 권한이 사라졌는지 보고,
-    /// 같은 기능을 켠 다른 앱이 있는지 확인한다.
+    /// 3초마다: 시스템이 꺼 버린 키보드·마우스 탭을 다시 켜고, 권한이 사라졌는지 본다.
+    /// 30초마다: 다른 앱 설정이 바뀌어 기능이 겹치는지 확인한다(앱 실행·종료 때는 알림으로 바로 확인).
     private func startWatchdog() {
         checkConflicts()
         let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
@@ -235,17 +268,18 @@ final class AppController {
             if trusted != self.store.accessibilityGranted || (trusted && self.store.needsAccessibility && !self.tap.isRunning) {
                 self.updateTap()
             }
-            if self.watchdogTicks % 3 == 0 {
+            if self.watchdogTicks % 10 == 0 {
                 self.checkConflicts()
                 self.writeStatus("watchdog")
             }
         }
+        t.tolerance = 0.5
         RunLoop.main.add(t, forMode: .common)
         watchdog = t
     }
 
     private func checkConflicts() {
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let running = runningBundleIDs
         let found = Conflicts.find(
             enabled: store.enabled,
             readBool: { domain, key in
@@ -260,8 +294,7 @@ final class AppController {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MacPyeon", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let text = """
-        time=\(Date())
+        let body = """
         pid=\(ProcessInfo.processInfo.processIdentifier)
         axTrusted=\(AXIsProcessTrusted())
         needsAccessibility=\(store.needsAccessibility)
@@ -270,10 +303,17 @@ final class AppController {
         failures=\(tapFailures)
         conflicts=\(store.conflicts.map { "\($0.appName):\($0.feature.rawValue)" })
         displays=\(Displays.shared.list.map { "\($0.name)=\(Displays.shared.methods[$0.id].map { "\($0)" } ?? "?"):\(Int((Displays.shared.brightness[$0.id] ?? -1) * 100))%" })
-        note=\(note)
         """
+        // 평소(감시 주기)에는 내용이 그대로면 5분에 한 번만 쓴다(디스크를 쓸데없이 깨우지 않게).
+        let now = ProcessInfo.processInfo.systemUptime
+        if note == "watchdog", body == lastStatusBody, now - lastStatusWrite < 300 { return }
+        lastStatusBody = body
+        lastStatusWrite = now
+        let text = "time=\(Date())\n" + body + "\nnote=\(note)"
         try? text.write(to: dir.appendingPathComponent("status.txt"), atomically: true, encoding: .utf8)
     }
+    private var lastStatusBody = ""
+    private var lastStatusWrite: TimeInterval = -.infinity
 
     /// 앱을 다시 실행한다(권한을 허용했는데 키보드 기능이 안 켜질 때).
     static func relaunch() {

@@ -6,17 +6,14 @@ import SwiftUI
 struct TaskManagerView: View {
     @ObservedObject private var monitor = ProcessMonitor.shared
     @ObservedObject private var system = SystemMonitor.shared
-    @State private var query = ""
-    @State private var scope: Scope = .apps
-    @State private var sortOrder = [KeyPathComparator(\ProcessRow.cpu, order: .reverse)]
+    /// 검색어·범위·정렬·펼침은 창을 닫았다 열어도 남게 화면 밖에 둔다(닫으면 화면은 버린다).
+    @ObservedObject private var ui = TaskManagerState.shared
     @State private var selection: ProcessRow.ID?
     @State private var confirmForce: ProcessRow?
     @State private var adminTarget: ProcessRow?
-    /// 펼친 묶음 줄 id
-    @State private var expanded = Set<String>()
     /// `--demo-taskmanager`(화면 확인용): 묶음을 모두 펼쳐 둔다.
     static var demoExpandAll = false
-    private func isExpanded(_ row: ProcessRow) -> Bool { Self.demoExpandAll || expanded.contains(row.id) }
+    private func isExpanded(_ row: ProcessRow) -> Bool { Self.demoExpandAll || ui.expanded.contains(row.id) }
 
     enum Scope: String, CaseIterable {
         case apps = "앱"
@@ -27,27 +24,27 @@ struct TaskManagerView: View {
     private var visibleRows: [ProcessRow] {
         monitor.rows
             .filter { row in
-                switch scope {
+                switch ui.scope {
                 case .apps: return row.isApp && row.app?.activationPolicy == .regular
                 case .mine: return row.isMine
                 case .all: return true
                 }
             }
-            .filter { query.isEmpty || matches($0) || ($0.children ?? []).contains(where: matches) }
-            .sorted(using: sortOrder)
+            .filter { ui.query.isEmpty || matches($0) || ($0.children ?? []).contains(where: matches) }
+            .sorted(using: ui.sortOrder)
             .flatMap { row -> [ProcessRow] in
                 // 펼친 묶음은 바로 아래에 안의 프로세스를 같은 기준으로 정렬해 끼운다.
                 guard let children = row.children, isExpanded(row) else { return [row] }
-                return [row] + children.sorted(using: sortOrder)
+                return [row] + children.sorted(using: ui.sortOrder)
             }
     }
 
     private func toggle(_ row: ProcessRow) {
-        if expanded.contains(row.id) { expanded.remove(row.id) } else { expanded.insert(row.id) }
+        if ui.expanded.contains(row.id) { ui.expanded.remove(row.id) } else { ui.expanded.insert(row.id) }
     }
 
     private func matches(_ row: ProcessRow) -> Bool {
-        row.name.localizedCaseInsensitiveContains(query) || "\(row.pid)" == query
+        row.name.localizedCaseInsensitiveContains(ui.query) || "\(row.pid)" == ui.query
     }
 
     private func findRow(_ id: ProcessRow.ID?) -> ProcessRow? {
@@ -62,7 +59,7 @@ struct TaskManagerView: View {
             summary
             Divider()
             HStack {
-                Picker("", selection: $scope) {
+                Picker("", selection: $ui.scope) {
                     ForEach(Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -70,14 +67,14 @@ struct TaskManagerView: View {
                 Toggle("도우미 프로세스를 앱으로 묶기", isOn: $monitor.groupByApp)
                     .toggleStyle(.checkbox)
                 Spacer()
-                TextField("이름 또는 PID 검색", text: $query)
+                TextField("이름 또는 PID 검색", text: $ui.query)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 200)
             }
             .padding(10)
 
             // 묶은 줄은 ▸를 눌러 펼치면 안의 프로세스를 하나씩 보고 따로 끝낼 수 있다(윈도우 작업 관리자처럼).
-            Table(visibleRows, selection: $selection, sortOrder: $sortOrder) {
+            Table(visibleRows, selection: $selection, sortOrder: $ui.sortOrder) {
                 TableColumn("이름", value: \.name) { row in
                     HStack(spacing: 6) {
                         if row.depth > 0 {
@@ -92,7 +89,7 @@ struct TaskManagerView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
-                            .help(expanded.contains(row.id) ? "접기" : "펼쳐서 프로세스 하나씩 보기")
+                            .help(ui.expanded.contains(row.id) ? "접기" : "펼쳐서 프로세스 하나씩 보기")
                         } else {
                             Spacer().frame(width: 14)
                         }
@@ -138,7 +135,7 @@ struct TaskManagerView: View {
                     Button("종료") { end(row, force: false) }.disabled(row.isProtected)
                     Button("강제 종료") { confirmForce = row }.disabled(row.isProtected)
                     if row.children != nil {
-                        Button(expanded.contains(row.id) ? "접기" : "펼쳐서 프로세스 보기") { toggle(row) }
+                        Button(ui.expanded.contains(row.id) ? "접기" : "펼쳐서 프로세스 보기") { toggle(row) }
                     }
                     if let url = row.app?.bundleURL {
                         Divider()
@@ -224,6 +221,15 @@ struct TaskManagerView: View {
     }
 }
 
+final class TaskManagerState: ObservableObject {
+    static let shared = TaskManagerState()
+    @Published var query = ""
+    @Published var scope: TaskManagerView.Scope = .apps
+    @Published var sortOrder = [KeyPathComparator(\ProcessRow.cpu, order: .reverse)]
+    /// 펼친 묶음 줄 id
+    @Published var expanded = Set<String>()
+}
+
 /// 작업 관리자 창.
 enum TaskManagerWindow {
     private static var window: NSWindow?
@@ -234,7 +240,7 @@ enum TaskManagerWindow {
         guard on != measuring else { return }
         measuring = on
         ProcessMonitor.shared.use(on)
-        SystemMonitor.shared.use("taskManager", on)
+        SystemMonitor.shared.use("taskManager", on, needs: [.cpu, .gpu, .memory])   // 위쪽 요약에 보이는 것만
     }
 
     static func show() {
@@ -243,7 +249,6 @@ enum TaskManagerWindow {
                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                              backing: .buffered, defer: false)
             w.title = "작업 관리자"
-            w.contentView = NSHostingView(rootView: TaskManagerView())
             w.isReleasedWhenClosed = false
             w.center()
             w.contentMinSize = NSSize(width: 720, height: 460)
@@ -254,6 +259,13 @@ enum TaskManagerWindow {
             }
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
                 setMeasuring(false)
+                // 닫힌 창의 화면을 남겨 두면 수치가 바뀔 때마다 안 보이는 표를 계속 다시 그리고 메모리도 붙잡는다.
+                DispatchQueue.main.async {
+                    guard window?.isVisible == false else { return }
+                    window?.contentView = nil
+                    ProcessMonitor.shared.clear()
+                    MemoryRelief.soon()
+                }
             }
             NotificationCenter.default.addObserver(forName: NSWindow.didMiniaturizeNotification, object: w, queue: .main) { _ in
                 setMeasuring(false)
@@ -263,8 +275,26 @@ enum TaskManagerWindow {
             }
             window = w
         }
+        if window?.contentView == nil || !(window?.contentView is NSHostingView<TaskManagerView>) {
+            window?.contentView = NSHostingView(rootView: TaskManagerView())
+        }
         setMeasuring(true)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// 큰 화면을 닫은 뒤 풀린 메모리를 시스템에 바로 돌려준다(그냥 두면 앱이 계속 붙잡고 있는 것처럼 보인다).
+enum MemoryRelief {
+    private static var pending = false
+
+    static func soon() {
+        guard !pending else { return }
+        pending = true
+        // 화면이 완전히 정리된 뒤에 한다.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            pending = false
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 }

@@ -64,6 +64,7 @@ final class ClipboardHistory: ObservableObject {
         if wanted && timer == nil {
             lastChange = NSPasteboard.general.changeCount
             let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+            t.tolerance = 0.15   // 다른 타이머와 같이 깨어나도록 여유를 준다
             RunLoop.main.add(t, forMode: .common)
             timer = t
         } else if !wanted {

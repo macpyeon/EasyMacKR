@@ -66,6 +66,7 @@ final class ProcessMonitor: ObservableObject {
         if users > 0, timer == nil {
             refresh()
             let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
+            t.tolerance = 0.2
             RunLoop.main.add(t, forMode: .common)
             timer = t
         } else if users <= 0 {
@@ -75,11 +76,18 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
+    /// 창을 닫으면 표 내용을 비워 메모리를 돌려준다(최소화할 때는 남겨 둔다. 다시 열면 바로 새로 잰다).
+    func clear() {
+        lastSamples = []
+        if !rows.isEmpty { rows = [] }
+    }
+
     func refresh() {
         queue.async { [weak self] in
             guard let self else { return }
             let samples = self.collect()
             DispatchQueue.main.async {
+                guard self.users > 0 else { return }   // 그사이 창을 닫았다
                 self.lastSamples = samples
                 self.rebuild()
             }

@@ -8,7 +8,13 @@ import UserNotifications
 final class StatsReadout {
     private var cancellable: AnyCancellable?
     private(set) var isOn = false
-    var items: [StatItem] = StatItem.defaults { didSet { onRefresh?() } }
+    var items: [StatItem] = StatItem.defaults {
+        didSet {
+            guard items != oldValue else { return }
+            if isOn { SystemMonitor.shared.use("readout", true, needs: needs) }
+            onRefresh?()
+        }
+    }
     /// 수치가 바뀔 때마다 아이콘을 다시 그리게 한다.
     var onRefresh: (() -> Void)?
 
@@ -16,13 +22,27 @@ final class StatsReadout {
         guard on != isOn else { return }
         isOn = on
         if on {
-            SystemMonitor.shared.use("readout", true)
+            SystemMonitor.shared.use("readout", true, needs: needs)
             cancellable = SystemMonitor.shared.sampled.sink { [weak self] in self?.onRefresh?() }
         } else {
             cancellable = nil
             SystemMonitor.shared.use("readout", false)
         }
         onRefresh?()
+    }
+
+    /// 메뉴 막대에 띄운 항목만 잰다.
+    private var needs: SystemMonitor.Needs {
+        items.reduce(into: SystemMonitor.Needs()) { result, item in
+            switch item {
+            case .cpu: result.insert(.cpu)
+            case .gpu: result.insert(.gpu)
+            case .memory: result.insert(.memory)
+            case .network: result.insert(.network)
+            case .battery: result.insert(.battery)
+            case .disk: result.insert(.disk)
+            }
+        }
     }
 
     /// 짧은 글자 줄들. 두 줄씩 한 칸으로 쌓는다.
@@ -50,13 +70,15 @@ final class StatsReadout {
 final class SystemAlerts {
     private var cancellable: AnyCancellable?
     private var lastSent: [String: Date] = [:]
-    private var busyStreak = 0
+    /// CPU가 90%를 넘기 시작한 때(측정 주기와 상관없이 '1분 넘게'를 잰다).
+    private var busySince: TimeInterval?
     private let cooldown: TimeInterval = 30 * 60
 
     func set(_ on: Bool) {
         if on, cancellable == nil {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-            SystemMonitor.shared.use("alerts", true)
+            // 경고는 급하지 않아서 5초마다 잰다.
+            SystemMonitor.shared.use("alerts", true, needs: [.cpu, .memory, .disk, .battery], every: 5)
             cancellable = SystemMonitor.shared.sampled.sink { [weak self] in self?.check() }
         } else if !on, cancellable != nil {
             cancellable = nil
@@ -66,8 +88,9 @@ final class SystemAlerts {
 
     private func check() {
         let m = SystemMonitor.shared
-        busyStreak = m.cpu > 0.9 ? busyStreak + 1 : 0
-        if busyStreak >= 30 { // 2초 × 30 = 1분 동안 90% 넘음
+        let now = ProcessInfo.processInfo.systemUptime
+        busySince = m.cpu > 0.9 ? (busySince ?? now) : nil
+        if let since = busySince, now - since >= 60 { // 1분 동안 90% 넘음
             send("cpu", "CPU가 1분 넘게 바빠요", "CPU 사용률이 \(Format.percent(m.cpu))예요. 활동 모니터에서 원인을 확인해 보세요.")
         }
         if m.memoryPressure >= 4 {

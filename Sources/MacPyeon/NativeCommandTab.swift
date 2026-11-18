@@ -175,7 +175,7 @@ enum NativeCommandTab {
         exitSource.setEventHandler { finish() }
         exitSource.resume()
         let check = DispatchSource.makeTimerSource(queue: .main)
-        check.schedule(deadline: .now() + 1, repeating: 0.5)
+        check.schedule(deadline: .now() + 1, repeating: 0.5, leeway: .milliseconds(150))
         check.setEventHandler {
             if kill(pid, 0) != 0 && errno == ESRCH { finish() }
             // 앱이 멈췄다: ⌘Tab만 되살려 둔다(표시는 남겨 둬서, 앱이 깨어나면 다시 넘겨받는다).

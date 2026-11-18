@@ -591,8 +591,8 @@ private struct DashboardTab: View {
                 }
             }
         }
-        .onAppear { SystemMonitor.shared.use("dashboard", true) }
-        .onDisappear { SystemMonitor.shared.use("dashboard", false) }
+        .onAppear { SystemMonitor.shared.use("panelDashboard", true, needs: SystemMonitor.Needs.all.union(.processes)) }
+        .onDisappear { SystemMonitor.shared.use("panelDashboard", false) }
     }
 }
 

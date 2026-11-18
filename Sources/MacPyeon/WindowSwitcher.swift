@@ -206,6 +206,9 @@ final class WindowSwitcher: ObservableObject {
         showWork?.cancel()
         showWork = nil
         panel?.orderOut(nil)
+        // 화면과 미리보기 이미지를 버린다(다음에 열 때 새로 만든다).
+        panel?.contentView = nil
+        host = nil
         windows = []
         let typed = typedAhead
         typedAhead = []

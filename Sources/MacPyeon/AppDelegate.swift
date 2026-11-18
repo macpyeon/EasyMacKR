@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var panel: QuickPanel!
     private let menu = NSMenu()
+    private weak var diskItem: NSMenuItem?
+    private var diskWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller.onOpenDashboard = { [weak self] in self?.openSettings(page: .dashboard) }
@@ -65,10 +67,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// 마지막으로 그린 아이콘 내용. 같으면 다시 그리지 않는다(메뉴 막대 다시 그리기는 생각보다 무겁다).
+    private struct IconState: Equatable {
+        var filled: Bool
+        var update: String?
+        var lines: [String]
+    }
+    private var drawnIcon: IconState?
+
     private func updateIcon() {
         guard let button = statusItem?.button else { return }
         let update = Updater.shared.available
-        button.image = Self.menuBarImage(filled: KeepAwake.shared.isOn, badge: update != nil, lines: controller.readout.lines)
+        let state = IconState(filled: KeepAwake.shared.isOn, update: update.map { "\($0.version)" }, lines: controller.readout.lines)
+        guard state != drawnIcon else { return }
+        drawnIcon = state
+        button.image = Self.menuBarImage(filled: state.filled, badge: update != nil, lines: state.lines)
         button.imagePosition = .imageOnly
         var tip = KeepAwake.shared.isOn ? "맥편해 · 잠자기 방지 켜짐" : "맥편해"
         if let update { tip += " · 새 버전 \(update.version)" }
@@ -143,16 +156,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: 메뉴
 
+    /// '시스템 상태' 하위 메뉴에 보이는 값(온도는 메뉴에 없다).
+    private static let menuNeeds = SystemMonitor.Needs.all.subtracting(.temperature)
+
     func menuWillOpen(_ menu: NSMenu) {
-        if menu === self.menu { SystemMonitor.shared.use("menu", true) }
+        guard menu === self.menu else { return }
+        SystemMonitor.shared.use("menu", true, needs: Self.menuNeeds)
+        // 디스크 여유 공간은 백그라운드에서 읽어서, 메뉴를 연 뒤에 값이 오면 그 줄을 바꾼다.
+        diskWatch = SystemMonitor.shared.$diskFree.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] free in
+            self?.diskItem?.title = "디스크 \(Format.bytes(free)) 남음"
+        }
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        if menu === self.menu { SystemMonitor.shared.use("menu", false) }
+        guard menu === self.menu else { return }
+        SystemMonitor.shared.use("menu", false)
+        diskWatch = nil
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === self.menu else { return }
+        // 메뉴를 그리기 전에 한 번 재야 배터리처럼 평소에 안 재는 값도 채워진다.
+        SystemMonitor.shared.sampleOnce(Self.menuNeeds)
         menu.removeAllItems()
         let store = controller.store
 
@@ -201,7 +226,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 m.addItem(disabled("배터리 성능 \(Format.percent(health)) · 충전 횟수 \(cycles)회"))
             }
         }
-        m.addItem(disabled("디스크 \(Format.bytes(s.diskFree)) 남음"))
+        let disk = disabled("디스크 \(Format.bytes(s.diskFree)) 남음")
+        diskItem = disk
+        m.addItem(disk)
         m.addItem(disabled("네트워크 ↓\(Format.rate(s.netIn)) ↑\(Format.rate(s.netOut))"))
         if let ip = s.localIP { m.addItem(disabled("내부 IP \(ip)")) }
         m.addItem(disabled("발열 상태 \(s.thermal.title)"))
@@ -376,17 +403,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func openSettings(page: SettingsView.Page? = nil) {
         if let page { navigation.page = page }
         if settingsWindow == nil {
-            let view = SettingsView(store: controller.store, navigation: navigation)
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false)
             window.title = "맥편해 설정"
-            window.contentView = NSHostingView(rootView: view)
             window.minSize = NSSize(width: 760, height: 500)
             window.isReleasedWhenClosed = false
             window.center()
+            // 닫으면 창(위치·크기)은 두고 화면만 버린다. 남겨 두면 안 보이는 설정 화면이 수치가 바뀔 때마다 다시 그려진다.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak window] _ in
+                DispatchQueue.main.async {
+                    guard let window, !window.isVisible else { return }
+                    window.contentView = nil
+                    MemoryRelief.soon()
+                }
+            }
             settingsWindow = window
+        }
+        if settingsWindow?.contentView is NSHostingView<SettingsView> == false {
+            settingsWindow?.contentView = NSHostingView(rootView: SettingsView(store: controller.store, navigation: navigation))
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
