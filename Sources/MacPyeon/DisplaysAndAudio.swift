@@ -61,9 +61,45 @@ final class Displays: ObservableObject {
 
     private init() {
         refresh()
+        // 모니터를 다시 꽂거나 클램쉘을 바꾸면 예전 DDC 통로가 죽는다. 연결이 자리 잡을 시간을 두고 다시 확인한다.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.refresh() }
+        ) { [weak self] _ in self?.refresh(); self?.scheduleReprobe(after: 1.5, fresh: true) }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleReprobe(after: 2, fresh: true)
+            }
+        }
+    }
+
+    private var reprobeWork: DispatchWorkItem?
+    private var retryWork: DispatchWorkItem?
+    private var probing = false
+    private var probeAgain = false
+    /// DDC였는데 응답이 없어 다시 기다리는 모니터와 지금까지 기다린 횟수.
+    private var ddcRetries: [CGDirectDisplayID: Int] = [:]
+    /// 깨어나는 데 오래 걸리는 모니터를 위해 점점 길게 기다린다(합쳐서 약 50초).
+    private static let retryDelays: [TimeInterval] = [3, 6, 12, 30]
+
+    /// 외장 모니터 전부의 DDC를 다시 확인한다(짧은 시간에 여러 번 불려도 한 번만).
+    /// fresh(깨어남·연결 변경)면 기다린 횟수를 처음부터 다시 센다.
+    private func scheduleReprobe(after delay: TimeInterval, fresh: Bool = false) {
+        reprobeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if fresh { self.ddcRetries.removeAll(); self.retryWork?.cancel() }
+            self.detectMethods(reprobe: true)
+        }
+        reprobeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// 응답 없는 DDC 모니터를 다시 보는 예약. 다른 재확인 예약에 취소되지 않게 따로 둔다.
+    private func scheduleRetry(after delay: TimeInterval) {
+        retryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.detectMethods(reprobe: true) }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     // MARK: 목록
@@ -93,7 +129,9 @@ final class Displays: ObservableObject {
     }
 
     /// 모니터마다 밝기 조절 방법을 정하고 지금 밝기를 읽는다. DDC 응답은 느려서 백그라운드에서 한다.
-    private func detectMethods() {
+    /// reprobe면 이미 정한 외장 모니터도 DDC 통로를 새로 찾는다(화면은 결과가 나올 때까지 그대로 둔다).
+    private func detectMethods(reprobe: Bool = false) {
+        if probing { probeAgain = true; return }
         for d in list where methods[d.id] == nil || methods[d.id] == .checking {
             if d.isBuiltin, let value = BuiltinBrightness.get(d.id) {
                 methods[d.id] = .builtin
@@ -105,8 +143,9 @@ final class Displays: ObservableObject {
                 methods[d.id] = .checking
             }
         }
-        let externals = list.filter { !$0.isBuiltin && methods[$0.id] == .checking }
+        let externals = list.filter { !$0.isBuiltin && (reprobe || methods[$0.id] == .checking) }
         guard !externals.isEmpty else { return }
+        probing = true
         ddcQueue.async { [weak self] in
             let services = DDCServices.byDisplay(externals.map(\.id))
             var found: [CGDirectDisplayID: (CFTypeRef, UInt16, UInt16)] = [:]
@@ -115,17 +154,44 @@ final class Displays: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.probing = false
+                var retryDelay: TimeInterval?
                 for d in externals {
+                    let was = self.methods[d.id]
                     if let (service, current, maxValue) = found[d.id] {
                         self.ddcServices[d.id] = service
                         self.ddcMax[d.id] = maxValue
+                        self.ddcRetries[d.id] = nil
+                        if was == .software { self.removeOverlay(d.id) }
                         self.methods[d.id] = .ddc
-                        self.brightness[d.id] = Double(current) / Double(maxValue)
+                        // 끌고 있는 슬라이더 값은 덮어쓰지 않는다(곧 그 값이 모니터로 간다).
+                        if was != .ddc || (self.pendingDDC[d.id] == nil && !self.ddcBusy) {
+                            self.brightness[d.id] = Double(current) / Double(maxValue)
+                        }
+                    } else if was == .ddc, self.ddcRetries[d.id, default: 0] < Self.retryDelays.count {
+                        // 깨어난 직후라 아직 응답이 없을 수 있다. 조금 뒤 다시 본다.
+                        let n = self.ddcRetries[d.id, default: 0]
+                        self.ddcRetries[d.id] = n + 1
+                        retryDelay = min(retryDelay ?? .infinity, Self.retryDelays[n])
                     } else {
+                        if was == .ddc {
+                            // 모니터 자체 밝기는 그대로이니 덮개 기준으로는 100%에서 시작한다.
+                            self.brightness[d.id] = 1
+                            self.pendingDDC[d.id] = nil
+                        } else {
+                            self.brightness[d.id] = self.brightness[d.id] ?? 1
+                        }
+                        self.ddcServices[d.id] = nil
+                        self.ddcMax[d.id] = nil
+                        self.ddcRetries[d.id] = nil
                         self.methods[d.id] = .software
-                        self.brightness[d.id] = self.brightness[d.id] ?? 1
                     }
                 }
+                let ids = Set(self.list.map(\.id))
+                for id in self.ddcServices.keys where !ids.contains(id) { self.ddcServices[id] = nil; self.ddcMax[id] = nil }
+                for id in self.ddcRetries.keys where !ids.contains(id) { self.ddcRetries[id] = nil }
+                if self.probeAgain { self.probeAgain = false; self.detectMethods(reprobe: true) }
+                if let retryDelay { self.scheduleRetry(after: retryDelay) }
             }
         }
     }
@@ -148,15 +214,22 @@ final class Displays: ObservableObject {
 
     /// 슬라이더를 끌 때 DDC 명령이 쌓이지 않게 마지막 값만 보낸다(모니터는 초당 몇 번만 받을 수 있음).
     private func flushDDC() {
-        guard !ddcBusy, let (id, value) = pendingDDC.first else { return }
-        pendingDDC[id] = nil
-        guard let service = ddcServices[id], let maxValue = ddcMax[id] else { return }
+        guard !ddcBusy else { return }
+        // 통로가 없는(덮개로 바뀐) 모니터의 값은 버리고, 보낼 수 있는 것을 찾는다.
+        var next: (CGDirectDisplayID, Double, CFTypeRef, UInt16)?
+        while next == nil, let (id, value) = pendingDDC.first {
+            pendingDDC[id] = nil
+            if let service = ddcServices[id], let maxValue = ddcMax[id] { next = (id, value, service, maxValue) }
+        }
+        guard let (id, value, service, maxValue) = next else { return }
         ddcBusy = true
         ddcQueue.async { [weak self] in
-            DDCServices.write(service, vcp: DDC.brightness, value: UInt16((value * Double(maxValue)).rounded()))
+            let ok = DDCServices.write(service, vcp: DDC.brightness, value: UInt16((value * Double(maxValue)).rounded()))
             usleep(60_000)
             DispatchQueue.main.async {
                 self?.ddcBusy = false
+                // 통로가 죽었으면(모니터 재연결 등) 새로 찾는다. 이미 응답을 기다리는 중이면 그 예약에 맡긴다.
+                if !ok, self?.ddcRetries[id] == nil { self?.scheduleReprobe(after: 0.2) }
                 self?.flushDDC()
             }
         }
@@ -167,6 +240,11 @@ final class Displays: ObservableObject {
         overlays.values.forEach { $0.orderOut(nil) }
         overlays.removeAll()
         for (id, m) in methods where m == .software { brightness[id] = 1 }
+    }
+
+    private func removeOverlay(_ id: CGDirectDisplayID) {
+        overlays[id]?.orderOut(nil)
+        overlays[id] = nil
     }
 
     private func setOverlay(_ id: CGDirectDisplayID, brightness v: Double) {
@@ -281,14 +359,19 @@ enum DDCServices {
         return nil
     }
 
-    static func write(_ service: CFTypeRef, vcp: UInt8, value: UInt16) {
-        guard let writeI2C else { return }
+    /// 한 번이라도 전달되면 true.
+    @discardableResult
+    static func write(_ service: CFTypeRef, vcp: UInt8, value: UInt16) -> Bool {
+        guard let writeI2C else { return false }
         var packet = DDC.setPacket(vcp, value: value)
+        var ok = false
         // 일부 모니터는 첫 명령을 놓쳐서 두 번 보낸다.
         for _ in 0..<2 {
-            _ = packet.withUnsafeMutableBytes { writeI2C(service, 0x37, 0x51, $0.baseAddress!, UInt32($0.count)) }
+            let rc = packet.withUnsafeMutableBytes { writeI2C(service, 0x37, 0x51, $0.baseAddress!, UInt32($0.count)) }
+            ok = ok || rc == kIOReturnSuccess
             usleep(20_000)
         }
+        return ok
     }
 }
 
