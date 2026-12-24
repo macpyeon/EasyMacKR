@@ -126,6 +126,39 @@ final class Displays: ObservableObject {
         for (id, w) in overlays where !ids.contains(id) { w.orderOut(nil); overlays[id] = nil }
         for (id, w) in overlays { positionOverlay(w, for: id) }
         detectMethods()
+        syncBuiltin()
+        syncDDC()
+    }
+
+    /// 내장 화면 밝기는 밝기 키·자동 밝기·제어 센터로도 바뀐다. 화면에 보일 때마다 실제 값을 다시 읽는다.
+    func syncBuiltin() {
+        for d in list where d.isBuiltin && methods[d.id] == .builtin {
+            guard let v = BuiltinBrightness.get(d.id) else { continue }
+            if abs((brightness[d.id] ?? -1) - v) > 0.005 { brightness[d.id] = v }
+        }
+    }
+
+    /// 모니터 버튼(OSD)으로 바꾼 밝기도 맞추려고 DDC 모니터의 실제 값을 읽는다. 쓰는 중이거나 확인 중이면 건너뛴다.
+    private func syncDDC() {
+        let targets = ddcServices.filter { methods[$0.key] == .ddc && pendingDDC[$0.key] == nil }
+        guard !targets.isEmpty, !ddcBusy, !probing else { return }
+        ddcBusy = true
+        ddcQueue.async { [weak self] in
+            var values: [CGDirectDisplayID: (current: UInt16, max: UInt16)] = [:]
+            for (id, service) in targets {
+                if let r = DDCServices.read(service, vcp: DDC.brightness) { values[id] = r }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.ddcBusy = false
+                for (id, r) in values where self.methods[id] == .ddc && self.pendingDDC[id] == nil {
+                    self.ddcMax[id] = r.max
+                    self.brightness[id] = Double(r.current) / Double(r.max)
+                }
+                // 못 읽은 모니터는 값을 그대로 둔다(통로가 죽었으면 쓰기 실패나 깨어남·연결 변경 때 다시 찾는다).
+                self.flushDDC()
+            }
+        }
     }
 
     /// 모니터마다 밝기 조절 방법을 정하고 지금 밝기를 읽는다. DDC 응답은 느려서 백그라운드에서 한다.

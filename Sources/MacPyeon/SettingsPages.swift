@@ -318,5 +318,32 @@ struct BrightnessRow: View {
             }
             Text(method.title).font(.caption).foregroundStyle(.secondary)
         }
+        // 보이는 동안 밝기 키·자동 밝기로 바뀐 내장 화면 값을 따라간다(창을 닫으면 멈추고, 최소화·가려지면 읽지 않음).
+        .background(HostWindowReader(box: host))
+        .task(id: display.id) {
+            guard display.isBuiltin else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let w = host.window, w.isVisible, w.occlusionState.contains(.visible) else { continue }
+                displays.syncBuiltin()
+            }
+        }
+    }
+
+    @State private var host = WeakWindow()
+}
+
+/// SwiftUI 뷰가 들어 있는 창을 약하게 기억한다.
+final class WeakWindow { weak var window: NSWindow? }
+
+struct HostWindowReader: NSViewRepresentable {
+    let box: WeakWindow
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view] in box.window = view?.window }
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {
+        if box.window == nil { DispatchQueue.main.async { [weak view] in box.window = view?.window } }
     }
 }
