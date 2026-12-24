@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  macOS 13 이상 · Apple Silicon / Intel · MacBook · iMac · Mac mini · Mac Studio · 무료 · <a href="#라이선스">PolyForm Strict 1.0.0</a>
+  macOS 13 이상 · Apple Silicon / Intel · MacBook · iMac · Mac mini · Mac Studio · 무료(업무용 포함) · <a href="#라이선스">소스 공개 (PolyForm Strict + 사용 허락)</a>
 </p>
 
 ---
@@ -223,7 +223,7 @@ swift build              # 디버그 빌드
 - 한글로 전환할 때 `TISSelectInputSource`는 표시만 바뀌고 입력은 그대로인 경우가 있어, 시스템의 '이전 입력 소스 선택' 단축키를 대신 보낸다.
 - 맥 키보드의 F2는 기본이 밝기 키라서, Finder에서 파일을 고른 상태일 때만 밝기 올리기 신호를 이름 바꾸기로 바꾼다.
 - 메모리는 활동 모니터처럼 1GB = 1024³ 바이트, 디스크·네트워크는 Finder처럼 1000³ 바이트로 표시한다.
-- 배포판은 임시 서명(ad-hoc)이다. 개발자 개인 인증서는 배포물에 들어가지 않는다.
+- 배포판은 배포 전용 자체 서명 인증서(MacPyeon Release)로 서명한다. 매 버전 같은 인증서라 업데이트해도 손쉬운 사용 권한이 유지된다. 개발자 개인 인증서는 배포물에 들어가지 않는다.
 
 </details>
 
@@ -231,16 +231,17 @@ swift build              # 디버그 빌드
 
 ## 라이선스
 
-**PolyForm Strict License 1.0.0** — 전문은 [LICENSE.md](LICENSE.md)
+**PolyForm Strict License 1.0.0 + 사용 추가 허락** — 전문은 [LICENSE.md](LICENSE.md)
 
-이 프로젝트는 소스를 공개하지만 OSI 기준의 '오픈소스'는 아닙니다(source-available). 요약하면:
+이 프로젝트는 소스를 공개하지만 OSI 기준의 '오픈소스'는 아닙니다(source-available). 앱은 누구나 쓸 수 있고, 코드는 가져갈 수 없어요. 요약하면:
 
 | | |
 | --- | --- |
-| ✅ 개인·비영리 목적으로 무료 사용 | 설치해서 쓰기, 코드 읽고 공부하기 |
+| ✅ 공식 배포판 무료 사용 | 회사 업무를 포함해 누구나 설치해서 쓰기 (GitHub 릴리스·Homebrew) |
+| ✅ 코드 읽기 | 개인·비영리 목적으로 코드 읽고 공부하기 |
+| ✅ 기여 | 이 저장소로 보내는 풀 리퀘스트를 위해서만 고치기 |
 | ❌ 재배포 | 복제한 사본·빌드를 다른 곳에 올리거나 나눠 주기 |
 | ❌ 수정·2차 저작물 | 코드를 고쳐서 쓰거나 이를 바탕으로 새 프로그램 만들기 |
-| ❌ 상업적 이용 | |
 
 버그 제보와 기능 제안은 [Issues](https://github.com/macpyeon/EasyMacKR/issues)로 보내 주세요. 위 요약은 이해를 돕기 위한 것이며, 법적 효력은 LICENSE.md 원문에 있습니다.
 

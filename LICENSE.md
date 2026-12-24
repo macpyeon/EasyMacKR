@@ -1,5 +1,17 @@
 Required Notice: Copyright (c) 2026 macpyeon (https://github.com/macpyeon)
 
+## Additional Permission
+
+In addition to the PolyForm Strict License 1.0.0 below, the licensor grants everyone permission to download, install, and use the official, unmodified builds of MacPyeon that the licensor distributes (GitHub Releases of macpyeon/EasyMacKR and the macpyeon/homebrew-tap Homebrew cask) for any purpose, including commercial purposes such as use at work, free of charge.
+
+This additional permission does not allow distributing the software or making changes or new works based on the software, except that you may make changes solely to propose them back to the licensor (for example, as a pull request to macpyeon/EasyMacKR).
+
+## 추가 허락 (참고용 번역)
+
+아래 PolyForm Strict License 1.0.0에 더해, 저작권자는 누구에게나 저작권자가 배포하는 수정되지 않은 공식 맥편해 빌드(macpyeon/EasyMacKR의 GitHub 릴리스와 macpyeon/homebrew-tap의 Homebrew cask)를 회사 업무 같은 상업적 목적을 포함한 모든 목적으로 무료로 내려받아 설치하고 사용할 수 있도록 허락합니다.
+
+이 추가 허락은 소프트웨어를 배포하거나 고치거나 이를 바탕으로 새 저작물을 만드는 것을 허락하지 않습니다. 다만 저작권자에게 제안하기 위한 목적(예: macpyeon/EasyMacKR로 보내는 풀 리퀘스트)으로만 고치는 것은 허락합니다. 해석이 다를 때는 영문이 우선합니다.
+
 # PolyForm Strict License 1.0.0
 
 <https://polyformproject.org/licenses/strict/1.0.0>
