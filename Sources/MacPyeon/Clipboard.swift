@@ -48,7 +48,21 @@ final class ClipboardHistory: ObservableObject {
         return dir.appendingPathComponent("clipboard.json")
     }
 
+    /// `--docs-shots`(문서용 화면)에서는 예시 기록만 보여 주고 저장하지 않는다.
+    static var docsDemo = false
+    private static let demoTexts = [
+        "회의는 목요일 오후 3시, 2층 회의실이에요", "brew install --cask macpyeon/tap/macpyeon",
+        "https://github.com/macpyeon/EasyMacKR", "서울특별시 중구 세종대로 110", "고맙습니다! 확인하고 다시 연락드릴게요 🙂",
+        "git commit -m \"README 화면 추가\"", "카페라테 2잔, 아메리카노 1잔",
+    ]
+
     private init() {
+        if Self.docsDemo {
+            items = Self.demoTexts.enumerated().map { i, t in
+                ClipItem(text: t, date: Date().addingTimeInterval(Double(-i * 340)), pinned: i == 1)
+            }
+            return
+        }
         if let data = try? Data(contentsOf: storeURL), let saved = try? JSONDecoder().decode([ClipItem].self, from: data) {
             items = saved
         }
@@ -180,12 +194,14 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func save() {
+        guard !Self.docsDemo else { return }
         let textOnly = items.filter { $0.text != nil }
         if let data = try? JSONEncoder().encode(textOnly) { try? data.write(to: storeURL, options: .atomic) }
     }
 
     /// 항목을 클립보드에 올리고 지금 앱에 붙여넣는다.
     func paste(_ item: ClipItem) {
+        guard !Self.docsDemo else { return }   // 문서용 예시 기록은 실제로 붙여넣지 않는다
         let pb = NSPasteboard.general
         pb.clearContents()
         if let text = item.text { pb.setString(text, forType: .string) }
@@ -240,6 +256,8 @@ final class ClipboardPanel {
     func toggle() {
         if panel?.isVisible == true { close() } else { show() }
     }
+
+    var windowNumber: Int? { panel?.windowNumber }
 
     func show() {
         model.query = ""

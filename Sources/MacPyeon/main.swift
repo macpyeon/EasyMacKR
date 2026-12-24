@@ -19,6 +19,14 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-panel"), i + 1 < Comma
     exit(0)
 }
 
+// `MacPyeon --docs-shots <폴더>` : README용 기능별 화면(바탕화면 위 맥편해 창)을 PNG로 저장한다.
+if let i = CommandLine.arguments.firstIndex(of: "--docs-shots"), i + 1 < CommandLine.arguments.count {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    DocsShots.run(to: CommandLine.arguments[i + 1])
+    app.run()
+}
+
 // `MacPyeon --demo-switcher` : 창 전환 목록을 몇 초 띄우고 창 번호를 출력한다(화면 확인용).
 if CommandLine.arguments.contains("--demo-switcher") {
     let app = NSApplication.shared

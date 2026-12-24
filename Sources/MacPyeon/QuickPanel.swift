@@ -20,6 +20,7 @@ final class QuickPanel: NSObject {
     }
 
     var isShown: Bool { window?.isVisible == true }
+    var windowNumber: Int? { window?.windowNumber }
 
     func toggle(from button: NSStatusBarButton) {
         if isShown { close(reason: "toggle"); return }
@@ -39,7 +40,7 @@ final class QuickPanel: NSObject {
         return NSEvent.mouseLocation
     }
 
-    private func show(anchor: NSPoint) {
+    func show(anchor: NSPoint) {
         let view = QuickPanelView(store: store) { [weak self] page in
             self?.close(reason: "settings")
             self?.onOpenSettings?(page)

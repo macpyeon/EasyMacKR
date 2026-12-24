@@ -67,9 +67,37 @@ cd EasyMacKR
 
 ## 화면
 
-| 디스플레이 | 도구 | 빠른 설정 |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/panel-display.png" width="260"> | <img src="docs/screenshots/panel-tools.png" width="260"> | <img src="docs/screenshots/panel-toggles.png" width="260"> |
+### 간단 패널
+
+메뉴 막대의 **편** 아이콘을 누르면 열려요. 위쪽 아이콘으로 탭을 바꿔요.
+
+| 대시보드 | 디스플레이 | 사운드 | 배터리 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/panel-dashboard.jpg" width="200" alt="대시보드"> | <img src="docs/screenshots/panel-display.jpg" width="200" alt="디스플레이"> | <img src="docs/screenshots/panel-sound.jpg" width="200" alt="사운드"> | <img src="docs/screenshots/panel-battery.jpg" width="200" alt="배터리"> |
+| **달력** | **잠자기 방지** | **도구** | **빠른 설정** |
+| <img src="docs/screenshots/panel-calendar.jpg" width="200" alt="달력"> | <img src="docs/screenshots/panel-awake.jpg" width="200" alt="잠자기 방지"> | <img src="docs/screenshots/panel-tools.jpg" width="200" alt="도구"> | <img src="docs/screenshots/panel-toggles.jpg" width="200" alt="빠른 설정"> |
+
+### 작업 관리자 (Ctrl+⌘+Delete)
+
+<img src="docs/screenshots/taskmanager.jpg" width="720" alt="작업 관리자">
+
+### ⌘Tab 창 단위 전환
+
+<img src="docs/screenshots/switcher.jpg" width="720" alt="창 전환">
+
+### 클립보드 기록 (⌃⌥V)
+
+<img src="docs/screenshots/clipboard.jpg" width="360" alt="클립보드 기록">
+
+### 설정
+
+| 일반 | 시스템 상태 |
+| :---: | :---: |
+| <img src="docs/screenshots/settings-general.jpg" width="400" alt="일반"> | <img src="docs/screenshots/settings-dashboard.jpg" width="400" alt="시스템 상태"> |
+| **한국어** | **윈도우처럼** |
+| <img src="docs/screenshots/settings-korean.jpg" width="400" alt="한국어"> | <img src="docs/screenshots/settings-windows.jpg" width="400" alt="윈도우처럼"> |
+| **Finder** | **클립보드 기록** |
+| <img src="docs/screenshots/settings-finder.jpg" width="400" alt="Finder"> | <img src="docs/screenshots/settings-cliphistory.jpg" width="400" alt="클립보드 기록"> |
 
 ---
 

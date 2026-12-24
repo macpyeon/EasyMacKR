@@ -71,7 +71,8 @@ final class WindowSwitcher: ObservableObject {
             .filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             .map { AppSnapshot(pid: $0.processIdentifier, name: $0.localizedName ?? "앱", icon: $0.icon ?? NSImage(), isHidden: $0.isHidden) }
         DispatchQueue.global(qos: .userInteractive).async {
-            let list = Self.collectWindows(apps: apps)
+            var list = Self.collectWindows(apps: apps)
+            if let keep = Self.docsFilter { list = list.filter(keep) }
             DispatchQueue.main.async { self.loaded(list, forward: forward, token: token) }
         }
         // 어떤 앱이 응답하지 않아 목록이 늦어지면 키 입력을 계속 붙잡지 않고 포기한다.
@@ -218,6 +219,8 @@ final class WindowSwitcher: ObservableObject {
 
     /// `--demo-switcher`(화면 확인용)에서는 ⌘를 누른 것으로 친다.
     static var demo = false
+    /// `--docs-shots`(문서용 화면): 보여 줄 창만 남긴다(개인 창 제목·미리보기가 찍히지 않게).
+    static var docsFilter: ((SwitchableWindow) -> Bool)?
     var panelWindowNumber: Int? { panel?.windowNumber }
 
     private static func commandHeld() -> Bool {
