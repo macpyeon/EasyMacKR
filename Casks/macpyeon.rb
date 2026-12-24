@@ -1,6 +1,6 @@
 cask "macpyeon" do
-  version "0.2.2"
-  sha256 "386baddb301a3cfe0d5b59f61396aa5cfb823fb0c23366ebfaa796f56512dbf4"
+  version "0.2.3"
+  sha256 "f4ddf4a55ec32dcbbe2baaf36aeeb7f569f40455d0729bd5af1fd8e5f34618c0"
 
   url "https://github.com/macpyeon/EasyMacKR/releases/download/v#{version}/MacPyeon-#{version}.zip"
   name "MacPyeon"
