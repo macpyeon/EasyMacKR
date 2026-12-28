@@ -25,8 +25,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/MacPyeon"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-# VERSION을 안 주면 가장 최근 릴리스 태그(v0.1.1 → 0.1.1)를 쓴다. 직접 빌드한 앱이
-# 자기를 옛 버전으로 알고 "새 버전이 나왔어요"를 잘못 띄우지 않게.
+# VERSION을 안 주면 마지막 배포 버전을 쓴다. 직접 빌드한 앱이 자기를 옛 버전으로 알고
+# "새 버전이 나왔어요"를 잘못 띄우지 않게. 릴리스 태그는 GitHub에서 만들어 이 Mac에 없을 수 있으니
+# 릴리스 때마다 갱신되는 Casks/macpyeon.rb의 버전을 먼저 보고, 없으면 태그를 본다.
+if [[ -z "${VERSION:-}" ]]; then
+  VERSION=$(sed -n 's/^ *version "\(.*\)"/\1/p' Casks/macpyeon.rb 2>/dev/null | head -1 || true)
+fi
 if [[ -z "${VERSION:-}" ]]; then
   VERSION=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null | sed 's/^v//' || true)
 fi

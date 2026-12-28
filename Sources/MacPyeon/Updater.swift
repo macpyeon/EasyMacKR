@@ -250,12 +250,13 @@ final class Updater: ObservableObject {
         """
         run(script: script, name: "update-prepare.sh", arguments: [brew, info.path], timeout: 600) { [weak self] status, log in
             guard let self else { return }
-            let tapVersion = (try? Data(contentsOf: info))
+            let tapText = (try? Data(contentsOf: info))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 .flatMap { ($0["casks"] as? [[String: Any]])?.first?["version"] as? String }
-                .flatMap(AppVersion.init)
-            if let tapVersion, let current = self.current, current < tapVersion {
-                self.upgradeWithBrew(brew)
+            let tapVersion = tapText.flatMap(AppVersion.init)
+            if let tapVersion, let tapText, let current = self.current, current < tapVersion {
+                // 앱에 들어가는 버전 글자와 그대로 비교하도록 cask의 원래 글자를 넘긴다.
+                self.upgradeWithBrew(brew, target: tapText)
             } else if status == nil {
                 self.fail("brew가 너무 오래 걸려서 멈췄어요. 잠시 뒤 다시 눌러 주세요.")
             } else if !log.contains("update-exit=0") {
@@ -269,22 +270,30 @@ final class Updater: ObservableObject {
     }
 
     /// 2단계: 맥편해가 끝나기를 기다렸다가 brew로 올리고 다시 켜는 스크립트를 띄우고 끝낸다.
-    private func upgradeWithBrew(_ brew: String) {
+    private func upgradeWithBrew(_ brew: String, target: String) {
         let script = """
         #!/bin/zsh
-        BREW="$1"; APP="$2"; PID="$3"; RESULT="$4"
+        BREW="$1"; APP="$2"; PID="$3"; RESULT="$4"; TARGET="$5"
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         export HOMEBREW_NO_ENV_HINTS=1
         echo "== $(date) upgrade"
         for i in {1..600}; do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done
         if kill -0 "$PID" 2>/dev/null; then echo "app still running"; exit 1; fi
         HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" upgrade --cask macpyeon/tap/macpyeon
-        echo "brew-exit=$?" > "$RESULT"
+        CODE=$?
+        # 앱 자리를 다른 빌드가 덮어써 brew 기록과 실제 버전이 다르면 brew는 '이미 최신'이라며 넘어간다. 그때는 다시 설치한다.
+        NOW=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist" 2>/dev/null)
+        if [[ "$NOW" != "$TARGET" ]]; then
+          echo "app=$NOW target=$TARGET → reinstall"
+          HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" reinstall --cask macpyeon/tap/macpyeon
+          CODE=$?
+        fi
+        echo "brew-exit=$CODE" > "$RESULT"
         # 성공하든 못 하든 맥편해는 다시 켠다.
         /usr/bin/pgrep -qfx "$APP/Contents/MacOS/MacPyeon" || /usr/bin/open "$APP"
         """
         launchAndQuit(script: script, name: "update-brew.sh",
-                      arguments: [brew, Bundle.main.bundlePath, pidString, resultFile.path])
+                      arguments: [brew, Bundle.main.bundlePath, pidString, resultFile.path, target])
     }
 
     // MARK: zip 직접 설치

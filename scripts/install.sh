@@ -7,6 +7,13 @@ cd "$(dirname "$0")/.."
 BUNDLE_ID=kr.macpyeon.MacPyeon
 DEST=/Applications/MacPyeon.app
 
+# brew로 깐 맥편해를 직접 빌드로 덮어쓰면 brew 기록(버전)과 실제 앱이 달라져 앱 안 업데이트가 멈춘다.
+if [[ "${FORCE:-0}" != 1 ]] && { [[ -d /opt/homebrew/Caskroom/macpyeon ]] || [[ -d /usr/local/Caskroom/macpyeon ]]; }; then
+  echo "✗ 맥편해가 Homebrew로 설치되어 있어요. 직접 빌드로 덮어쓰면 업데이트가 꼬여요."
+  echo "  먼저 brew uninstall --cask macpyeon 하거나, 그래도 덮어쓰려면 FORCE=1 ./scripts/install.sh"
+  exit 1
+fi
+
 ./scripts/build-app.sh
 
 if pgrep -x MacPyeon >/dev/null; then
