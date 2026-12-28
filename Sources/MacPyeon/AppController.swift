@@ -74,6 +74,7 @@ final class AppController {
                 InputSourceSwitcher.remember()
                 PerAppInputSource.sourceChanged()
                 InputSourceIndicator.sourceChanged()
+                DeckBridge.shared.stateChanged()
             }
 
         if store.isFirstLaunch {
@@ -103,9 +104,13 @@ final class AppController {
         resetStaleAccessibilityAfterUpdate()
         requestAccessibility(prompt: store.needsAccessibility)
         startWatchdog()
+        AudioDevices.migrateMutedVolume()
+        DeckBridge.shared.store = store
+        DeckBridge.shared.start()
     }
 
     func stop() {
+        DeckBridge.shared.stop()
         CapsLockRemap.set(false)
         AudioDevices.restoreMicIfMutedByVolume()
         KeepAwake.shared.stop()

@@ -282,8 +282,9 @@ final class Updater: ObservableObject {
         HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" upgrade --cask macpyeon/tap/macpyeon
         CODE=$?
         # 앱 자리를 다른 빌드가 덮어써 brew 기록과 실제 버전이 다르면 brew는 '이미 최신'이라며 넘어간다. 그때는 다시 설치한다.
+        # 업그레이드가 실패해 옛 앱으로 되돌아온 경우는 그대로 둔다(다시 설치는 옛 앱을 먼저 지운다).
         NOW=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist" 2>/dev/null)
-        if [[ "$NOW" != "$TARGET" ]]; then
+        if [[ "$NOW" != "$TARGET" ]] && { [[ $CODE == 0 ]] || [[ ! -d "$APP" ]]; }; then
           echo "app=$NOW target=$TARGET → reinstall"
           HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" reinstall --cask macpyeon/tap/macpyeon
           CODE=$?

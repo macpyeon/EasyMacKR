@@ -212,20 +212,34 @@ final class ClipboardHistory: ObservableObject {
         }
     }
 
+    /// 되돌리기를 기다리는 원래 클립보드.
+    private var beforePlainPaste: (items: [NSPasteboardItem], change: Int)?
+
     /// 서식을 뺀 글자만 붙여넣고, 클립보드 원래 내용은 되돌린다.
     func pastePlainText() {
         let pb = NSPasteboard.general
         guard let text = pb.string(forType: .string) else { return }
-        let saved: [NSPasteboardItem] = (pb.pasteboardItems ?? []).map { original in
-            let copy = NSPasteboardItem()
-            for type in original.types { if let data = original.data(forType: type) { copy.setData(data, forType: type) } }
-            return copy
+        let saved: [NSPasteboardItem]
+        if let original = beforePlainPaste, original.change == pb.changeCount {
+            saved = original.items // 잇따라 눌러도 서식이 있던 처음 내용을 지킨다.
+        } else {
+            saved = (pb.pasteboardItems ?? []).map { original in
+                let copy = NSPasteboardItem()
+                for type in original.types { if let data = original.data(forType: type) { copy.setData(data, forType: type) } }
+                return copy
+            }
         }
         pb.clearContents()
         pb.setString(text, forType: .string)
-        ignoreChange = pb.changeCount
+        let change = pb.changeCount
+        ignoreChange = change
+        beforePlainPaste = (saved, change)
         KeySender.post(key: KeyCode.v, modifiers: [.command])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // 다시 눌렀으면 그쪽이 되돌린다. 그사이 새로 복사했으면 건드리지 않는다.
+            guard self.beforePlainPaste?.change == change else { return }
+            self.beforePlainPaste = nil
+            guard pb.changeCount == change else { return }
             pb.clearContents()
             pb.writeObjects(saved)
             self.ignoreChange = pb.changeCount

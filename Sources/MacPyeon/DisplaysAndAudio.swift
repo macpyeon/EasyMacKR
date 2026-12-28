@@ -57,6 +57,8 @@ final class Displays: ObservableObject {
     private var ddcMax: [CGDirectDisplayID: UInt16] = [:]
     private var pendingDDC: [CGDirectDisplayID: Double] = [:]
     private var ddcBusy = false
+    /// 한 번 보낸 값. 일부 모니터는 명령을 놓쳐서, 더 바뀌지 않으면 한 번 더 보낸다.
+    private var unconfirmedDDC: [CGDirectDisplayID: Double] = [:]
     private var overlays: [CGDirectDisplayID: NSWindow] = [:]
 
     private init() {
@@ -245,6 +247,36 @@ final class Displays: ObservableObject {
         }
     }
 
+    /// 모든 화면을 한 단계(10%)씩 밝게 또는 어둡게. 주 화면의 새 밝기를 돌려준다.
+    /// 화면이 완전히 꺼져 보이지 않게 5%에서 멈춘다. 조절 방법을 아직 확인하는 중인 모니터는 건너뛴다.
+    func step(up: Bool) -> Double? {
+        syncBuiltin()
+        var main: Double?
+        for d in list {
+            guard let method = methods[d.id], method != .checking, let now = brightness[d.id] else { continue }
+            let next = BrightnessStep.next(from: now, up: up)
+            setBrightness(next, for: d.id)
+            if main == nil || d.isMain { main = next }
+        }
+        return main
+    }
+
+    /// 주 화면의 밝기. 조절 방법을 확인하는 중이면 nil.
+    var mainBrightness: Double? {
+        let ready = list.filter { methods[$0.id] != nil && methods[$0.id] != .checking }
+        return (ready.first(where: \.isMain) ?? ready.first).flatMap { brightness[$0.id] }
+    }
+
+    /// 주 화면을 이 값으로 바꾸고, 다른 화면도 같은 만큼 함께 움직인다. 화면이 꺼져 보이지 않게 5%에서 멈춘다.
+    func setAll(main value: Double) {
+        guard let now = mainBrightness else { return }
+        let change = max(BrightnessStep.minimum, value) - now
+        for d in list {
+            guard let method = methods[d.id], method != .checking, let old = brightness[d.id] else { continue }
+            setBrightness(max(BrightnessStep.minimum, old + change), for: d.id)
+        }
+    }
+
     /// 슬라이더를 끌 때 DDC 명령이 쌓이지 않게 마지막 값만 보낸다(모니터는 초당 몇 번만 받을 수 있음).
     private func flushDDC() {
         guard !ddcBusy else { return }
@@ -254,15 +286,21 @@ final class Displays: ObservableObject {
             pendingDDC[id] = nil
             if let service = ddcServices[id], let maxValue = ddcMax[id] { next = (id, value, service, maxValue) }
         }
+        let confirming = next == nil
+        while next == nil, let (id, value) = unconfirmedDDC.first {
+            unconfirmedDDC[id] = nil
+            if let service = ddcServices[id], let maxValue = ddcMax[id] { next = (id, value, service, maxValue) }
+        }
         guard let (id, value, service, maxValue) = next else { return }
+        unconfirmedDDC[id] = confirming ? nil : value
         ddcBusy = true
         ddcQueue.async { [weak self] in
             let ok = DDCServices.write(service, vcp: DDC.brightness, value: UInt16((value * Double(maxValue)).rounded()))
-            usleep(60_000)
+            usleep(30_000)
             DispatchQueue.main.async {
                 self?.ddcBusy = false
                 // 통로가 죽었으면(모니터 재연결 등) 새로 찾는다. 이미 응답을 기다리는 중이면 그 예약에 맡긴다.
-                if !ok, self?.ddcRetries[id] == nil { self?.scheduleReprobe(after: 0.2) }
+                if !ok, confirming, self?.ddcRetries[id] == nil { self?.scheduleReprobe(after: 0.2) }
                 self?.flushDDC()
             }
         }
@@ -392,19 +430,14 @@ enum DDCServices {
         return nil
     }
 
-    /// 한 번이라도 전달되면 true.
+    /// 전달되면 true.
     @discardableResult
     static func write(_ service: CFTypeRef, vcp: UInt8, value: UInt16) -> Bool {
         guard let writeI2C else { return false }
         var packet = DDC.setPacket(vcp, value: value)
-        var ok = false
-        // 일부 모니터는 첫 명령을 놓쳐서 두 번 보낸다.
-        for _ in 0..<2 {
-            let rc = packet.withUnsafeMutableBytes { writeI2C(service, 0x37, 0x51, $0.baseAddress!, UInt32($0.count)) }
-            ok = ok || rc == kIOReturnSuccess
-            usleep(20_000)
-        }
-        return ok
+        let rc = packet.withUnsafeMutableBytes { writeI2C(service, 0x37, 0x51, $0.baseAddress!, UInt32($0.count)) }
+        usleep(20_000)
+        return rc == kIOReturnSuccess
     }
 }
 
@@ -477,6 +510,16 @@ enum AudioDevices {
         }
     }
 
+    /// 목록의 다음 장치로 바꾸고 이름을 돌려준다. 바꿀 장치가 없으면 nil.
+    static func selectNext(input: Bool) -> String? {
+        let devices = all().filter { input ? $0.hasInput : $0.hasOutput }
+        guard devices.count > 1 else { return nil }
+        let current = devices.firstIndex { $0.id == defaultDevice(input: input) } ?? -1
+        let next = devices[(current + 1) % devices.count]
+        setDefault(next.id, input: input)
+        return next.name
+    }
+
     // MARK: 출력 볼륨
 
     static func outputVolume() -> Double? {
@@ -517,58 +560,98 @@ enum AudioDevices {
     // MARK: 마이크 음소거
 
     /// 음소거 속성이 없는 마이크는 입력 볼륨을 0으로 내렸다가 되돌린다.
-    /// 앱이 꺼지거나 재부팅돼도 복구할 수 있게 저장한다.
-    private static var savedInputVolume: Float32? {
-        get { (UserDefaults.standard.object(forKey: "savedInputVolume") as? NSNumber)?.floatValue }
-        set { UserDefaults.standard.set(newValue.map { NSNumber(value: $0) }, forKey: "savedInputVolume") }
+    /// 앱이 꺼지거나 재부팅돼도 복구할 수 있게 저장한다. 마이크를 바꿔도 섞이지 않게 장치별로 기억한다.
+    private static var mutedInputVolumes: [String: Float] {
+        get { UserDefaults.standard.dictionary(forKey: "mutedInputVolumes") as? [String: Float] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "mutedInputVolumes") }
+    }
+
+    /// 다시 꽂거나 재부팅해도 같은 장치 고유 이름.
+    private static func uid(_ id: AudioDeviceID) -> String {
+        var addr = address(kAudioDevicePropertyDeviceUID)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr else { return "" }
+        return value?.takeRetainedValue() as String? ?? ""
+    }
+
+    /// 크기를 읽을 수 없는 마이크는 nil.
+    private static func inputVolume(of id: AudioDeviceID) -> Float32? {
+        var addr = address(kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeInput)
+        var value: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectHasProperty(id, &addr),
+              AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    private static func isSilent(_ id: AudioDeviceID) -> Bool { inputVolume(of: id).map { $0 < 0.001 } ?? false }
+
+    private static func canSet(_ selector: AudioObjectPropertySelector, of id: AudioDeviceID) -> Bool {
+        var addr = address(selector, kAudioDevicePropertyScopeInput)
+        var settable: DarwinBoolean = false
+        return AudioObjectHasProperty(id, &addr)
+            && AudioObjectIsPropertySettable(id, &addr, &settable) == noErr && settable.boolValue
+    }
+
+    private static func setInputVolume(_ value: Float32, of id: AudioDeviceID) {
+        var addr = address(kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeInput)
+        var value = value
+        AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
+    }
+
+    /// 장치를 구분하지 않던 0.2.3 이하 버전의 기록을 장치별 기록으로 옮긴다. 켤 때 한 번 부른다.
+    static func migrateMutedVolume() {
+        guard let old = (UserDefaults.standard.object(forKey: "savedInputVolume") as? NSNumber)?.floatValue else { return }
+        UserDefaults.standard.removeObject(forKey: "savedInputVolume")
+        let inputs = [defaultDevice(input: true)] + all().filter(\.hasInput).map(\.id)
+        guard old > 0.001, let id = inputs.first(where: { !canSet(kAudioDevicePropertyMute, of: $0) && isSilent($0) }) else { return }
+        mutedInputVolumes[uid(id)] = old
     }
 
     /// 볼륨 0 방식으로 음소거해 둔 마이크를 원래 볼륨으로 돌린다.
     static func restoreMicIfMutedByVolume() {
-        guard let saved = savedInputVolume else { return }
-        let id = defaultDevice(input: true)
-        var vol = address(kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeInput)
-        var v = saved
-        AudioObjectSetPropertyData(id, &vol, 0, nil, UInt32(MemoryLayout<Float32>.size), &v)
-        savedInputVolume = nil
+        var saved = mutedInputVolumes
+        guard !saved.isEmpty else { return }
+        // 지금 빠져 있는 마이크는 기록을 남겨 두었다가 다음에 되돌린다.
+        for device in all() where device.hasInput {
+            // 그사이 다른 곳에서 크기를 올렸으면 그 값을 그대로 둔다.
+            if let volume = saved.removeValue(forKey: uid(device.id)), isSilent(device.id) { setInputVolume(volume, of: device.id) }
+        }
+        mutedInputVolumes = saved
     }
 
     static func isMicMuted() -> Bool {
         let id = defaultDevice(input: true)
         var addr = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput)
-        if AudioObjectHasProperty(id, &addr) {
-            var muted: UInt32 = 0
-            var size = UInt32(MemoryLayout<UInt32>.size)
-            AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &muted)
-            return muted != 0
-        }
-        return savedInputVolume != nil
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectHasProperty(id, &addr) { AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &muted) }
+        // 음소거 속성을 바꿀 수 없는 마이크는 크기가 0이면 꺼진 것이다.
+        return muted != 0 || (!canSet(kAudioDevicePropertyMute, of: id) && isSilent(id))
     }
 
     /// 음소거 상태를 바꾸고 바뀐 뒤 상태(true = 음소거)를 돌려준다.
     @discardableResult
     static func toggleMicMute() -> Bool {
         let id = defaultDevice(input: true)
-        var addr = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput)
-        var settable: DarwinBoolean = false
-        if AudioObjectHasProperty(id, &addr), AudioObjectIsPropertySettable(id, &addr, &settable) == noErr, settable.boolValue {
+        if canSet(kAudioDevicePropertyMute, of: id) {
+            var addr = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput)
             var value: UInt32 = isMicMuted() ? 0 : 1
             AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
             return value != 0
         }
-        var vol = address(kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeInput)
-        var size = UInt32(MemoryLayout<Float32>.size)
-        if let saved = savedInputVolume {
-            var v = saved
-            AudioObjectSetPropertyData(id, &vol, 0, nil, size, &v)
-            savedInputVolume = nil
+        // 크기도 바꿀 수 없는 마이크는 끌 방법이 없다. 꺼졌다고 잘못 알리지 않는다.
+        guard canSet(kAudioDevicePropertyVolumeScalar, of: id), let current = inputVolume(of: id) else { return isMicMuted() }
+        let uid = uid(id)
+        if isSilent(id) {
+            // 원래 크기를 모르면(다른 곳에서 0으로 내림) 절반으로 켠다.
+            setInputVolume(mutedInputVolumes[uid] ?? 0.5, of: id)
+            mutedInputVolumes[uid] = nil
             return false
         }
-        var current: Float32 = 0
-        AudioObjectGetPropertyData(id, &vol, 0, nil, &size, &current)
-        var zero: Float32 = 0
-        AudioObjectSetPropertyData(id, &vol, 0, nil, size, &zero)
-        savedInputVolume = current
+        mutedInputVolumes[uid] = current
+        setInputVolume(0, of: id)
         return true
     }
 }

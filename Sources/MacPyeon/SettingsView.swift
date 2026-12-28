@@ -132,6 +132,7 @@ struct ConflictBanner: View {
 
 private struct GeneralPage: View {
     @ObservedObject var store: FeatureStore
+    @ObservedObject private var deck = DeckBridge.shared
     @State private var confirmReset = false
 
     var body: some View {
@@ -159,6 +160,10 @@ private struct GeneralPage: View {
                 get: { store.launchAtLogin },
                 set: { store.setLaunchAtLogin($0) }))
             KeepAwakeRow()
+            Toggle(isOn: $deck.isOn) {
+                Text("맥편해덱에서 조작 허용")
+                Text("아이폰 버튼판 앱 맥편해덱에서 창 배치·마이크 음소거 같은 기능을 쓸 수 있어요. 처음 연결할 때 한 번 물어봅니다.")
+            }
         }
 
         UpdateSection()
