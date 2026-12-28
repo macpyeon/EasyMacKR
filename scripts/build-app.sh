@@ -8,16 +8,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP=build/MacPyeon.app
-echo "▸ 빌드 중…"
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/MacPyeon"
-
 if [[ "${UNIVERSAL:-0}" == 1 ]]; then
-  echo "▸ Intel용 빌드 중…"
-  swift build -c release --triple x86_64-apple-macosx13.0
+  # 두 종류를 동시에 빌드한다. 빌드 도구에 따라 결과 폴더가 겹쳐 서로 덮어쓰므로 작업 폴더를 나눈다.
+  echo "▸ Apple Silicon용·Intel용 빌드 중…"
+  build() { swift build -c release --triple "$1-apple-macosx13.0" --scratch-path ".build/universal-$1" "${@:2}"; }
+  build arm64 & ARM=$!
+  build x86_64 & INTEL=$!
+  wait $ARM; wait $INTEL
   mkdir -p build
-  lipo -create "$BIN" .build/x86_64-apple-macosx/release/MacPyeon -output build/MacPyeon-universal
   BIN=build/MacPyeon-universal
+  lipo -create "$(build arm64 --show-bin-path)/MacPyeon" "$(build x86_64 --show-bin-path)/MacPyeon" -output "$BIN"
+else
+  echo "▸ 빌드 중…"
+  swift build -c release
+  BIN="$(swift build -c release --show-bin-path)/MacPyeon"
 fi
 
 rm -rf "$APP"
